@@ -87,11 +87,35 @@ func RunDelete(ctx context.Context, conf *Config, act *Delete) (*Report, error) 
 	return finishReport(report, err)
 }
 
-// RunWait polls the object until all JQ conditions pass or the timeout expires.
+// readTarget combines the rendered object or list parameters for Wait and Assert.
+func (t Target) readTarget(obj client.Object) svckube.ReadTarget {
+	target := svckube.ReadTarget{
+		Object:        obj,
+		APIVersion:    t.APIVersion,
+		Kind:          t.Kind,
+		LabelSelector: t.LabelSelector,
+	}
+	if t.Namespace != nil {
+		target.Namespace = *t.Namespace
+	}
+
+	return target
+}
+
+// readLogger preserves the object log fields and describes the scope for lists.
+func readLogger(logger *slog.Logger, name Name, target svckube.ReadTarget) *slog.Logger {
+	if obj := target.Object; obj != nil {
+		return logger.With("action", string(name), "name", obj.GetName(), "gvk", obj.GetObjectKind().GroupVersionKind().String())
+	}
+
+	return logger.With("action", string(name), "target", target.String())
+}
+
+// RunWait polls an object or list until all JQ conditions pass or the timeout expires.
 func RunWait(ctx context.Context, conf *Config, act *Wait) (*Report, error) {
 	report := newReport(NameWait, act.Target)
-	gvk := conf.Object.GetObjectKind().GroupVersionKind().String()
-	log := conf.Logger.With("action", "wait", "name", conf.Object.GetName(), "gvk", gvk)
+	target := act.Target.readTarget(conf.Object)
+	log := readLogger(conf.Logger, NameWait, target)
 
 	if err := applyDelay(ctx, log, act.Delay); err != nil {
 		return finishReport(report, err)
@@ -102,7 +126,7 @@ func RunWait(ctx context.Context, conf *Config, act *Wait) (*Report, error) {
 	start := time.Now()
 	defer func() { log.Debug("action finished", "duration", time.Since(start)) }()
 
-	err := conf.Kube.Wait(ctx, conf.Object,
+	err := conf.Kube.WaitTarget(ctx, target,
 		svckube.WithWaitConditions(act.Conditions),
 		svckube.WithWaitInterval(act.IntervalOrDefault(defaultWaitInterval)),
 		svckube.WithWaitTimeout(act.TimeoutOrDefault(defaultWaitTimeout)))
@@ -137,13 +161,13 @@ func RunPatch(ctx context.Context, conf *Config, act *Patch) (*Report, error) {
 	return finishReport(report, err)
 }
 
-// RunAssert fetches the object once and checks that all JQ conditions evaluate
+// RunAssert fetches an object or list once and checks that all JQ conditions evaluate
 // to true. When act.Retry is set the check is repeated up to Retry.Attempts
 // times with Retry.Backoff between each attempt.
 func RunAssert(ctx context.Context, conf *Config, act *Assert) (*Report, error) {
 	report := newReport(NameAssert, act.Target)
-	gvk := conf.Object.GetObjectKind().GroupVersionKind().String()
-	log := conf.Logger.With("action", "assert", "name", conf.Object.GetName(), "gvk", gvk)
+	target := act.Target.readTarget(conf.Object)
+	log := readLogger(conf.Logger, NameAssert, target)
 
 	if err := applyDelay(ctx, log, act.Delay); err != nil {
 		return finishReport(report, err)
@@ -155,7 +179,7 @@ func RunAssert(ctx context.Context, conf *Config, act *Assert) (*Report, error) 
 	defer func() { log.Debug("action finished", "duration", time.Since(start)) }()
 
 	err := runWithTimeout(ctx, act.TimeoutOrDefault(0), func(ctx context.Context) error {
-		return conf.Kube.Check(ctx, conf.Object, act.Conditions,
+		return conf.Kube.CheckTarget(ctx, target, act.Conditions,
 			svckube.WithCheckRetry(act.Retry.attempts(), act.Retry.backoff()))
 	})
 

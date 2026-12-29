@@ -11,6 +11,7 @@ import (
 	"github.com/go-playground/validator/v10"
 	"sigs.k8s.io/yaml"
 
+	"github.com/ipaqsa/kube2e/internal/engine/action"
 	"github.com/ipaqsa/kube2e/internal/engine/step"
 )
 
@@ -19,6 +20,7 @@ const caseAnnotation = "testing.kube2e.io/case"
 // caseValidator is a shared validator instance configured to use yaml field names.
 var caseValidator = func() *validator.Validate {
 	v := validator.New()
+	v.RegisterStructValidation(validateStepTargets, step.Step{})
 	v.RegisterTagNameFunc(func(fld reflect.StructField) string {
 		name := fld.Tag.Get("yaml")
 		if name == "" || name == "-" {
@@ -30,6 +32,44 @@ var caseValidator = func() *validator.Validate {
 
 	return v
 }()
+
+// validateStepTargets restricts list targets to wait and assert and pod selectors to logs and exec.
+func validateStepTargets(sl validator.StructLevel) {
+	st, ok := sl.Current().Interface().(step.Step)
+	if !ok {
+		return
+	}
+
+	checkRead := func(name string, target action.Target) {
+		if target.Object == "" && target.APIVersion == "" {
+			sl.ReportError("", name+".target.apiVersion", "", "required", "")
+		}
+	}
+
+	if st.Wait != nil {
+		checkRead("wait", st.Wait.Target)
+	}
+
+	if st.Assert != nil {
+		checkRead("assert", st.Assert.Target)
+	}
+
+	if st.Logs != nil && st.Logs.Target.APIVersion != "" {
+		sl.ReportError(st.Logs.Target.APIVersion, "logs.target.apiVersion", "", "excluded", "")
+	}
+
+	if st.Exec != nil && st.Exec.Target.APIVersion != "" {
+		sl.ReportError(st.Exec.Target.APIVersion, "exec.target.apiVersion", "", "excluded", "")
+	}
+
+	if st.Patch != nil && st.Patch.Target.Object == "" {
+		sl.ReportError("", "patch.target.object", "", "required", "")
+	}
+
+	if st.Delete != nil && st.Delete.Target.Object == "" {
+		sl.ReportError("", "delete.target.object", "", "required", "")
+	}
+}
 
 // Case holds the parsed contents of a case YAML file, including all steps to execute.
 type Case struct {

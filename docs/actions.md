@@ -61,13 +61,13 @@ patch:
 
 ## `wait`
 
-Poll the live object until all JQ conditions return `true`, or until the
+Poll the live object or list until all JQ conditions return `true`, or until the
 timeout expires. Does not support retry (use `assert` for one-shot checks).
 
 ```yaml
 wait:
   target:
-    object: <string>   # required — key in the case objects map
+    object: <string>   # template key, or use a list target below
   conditions:
     - <jq expression>    # must evaluate to boolean — all must pass
   interval: <duration>   # poll interval  (default: 2s)
@@ -92,13 +92,13 @@ wait:
 
 ## `assert`
 
-Fetch the object once and check that all JQ conditions are true. Unlike `wait`,
+Fetch the object or list once and check that all JQ conditions are true. Unlike `wait`,
 there is no poll loop — use `retry` for repeated checks with backoff.
 
 ```yaml
 assert:
   target:
-    object: <string>   # required — key in the case objects map
+    object: <string>   # template key, or use a list target below
   conditions:
     - <jq expression>
   retry:
@@ -106,6 +106,46 @@ assert:
     backoff: <duration>
   timeout: <duration>  # deadline for the whole action, retries included (default: none)
 ```
+
+### List targets for `wait` and `assert`
+
+Use `apiVersion` and `kind` together instead of `object` to check resources
+whose names are unknown. Use the singular kind (for example, `Alert`).
+Each poll or retry issues a fresh Kubernetes LIST request. All conditions
+see the same response, with an empty array in `.items` when nothing matches.
+The runner needs the `list` permission for the requested scope.
+
+```yaml
+steps:
+  - name: wait-for-alert
+    wait:
+      target:
+        apiVersion: deckhouse.io/v1alpha1
+        kind: Alert
+        namespace: d8-monitoring
+      conditions:
+        - any(.items[]; .spec.name == "D8NodeNotReady")
+      interval: 5s
+      timeout: 5m
+
+  - name: check-pods
+    assert:
+      target:
+        apiVersion: v1
+        kind: Pod
+        labelSelector: app=nginx
+      conditions:
+        - .items | length == 3
+```
+
+- Omit `namespace` to list across all namespaces, even when the runner has a
+  default namespace. For cluster-scoped resources, always omit it.
+- `namespace` filters resource metadata. To match a namespace recorded in
+  an alert's spec, check that field in JQ.
+- `labelSelector` optionally filters metadata labels on the API server.
+- Without conditions, `wait` waits for at least one result. `assert` requires
+  at least one condition. To wait for an alert to disappear, use
+  `all(.items[]; .spec.name != "D8NodeNotReady")`. This passes on an empty list.
 
 ## `logs`
 

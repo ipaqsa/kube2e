@@ -200,28 +200,24 @@ func (s *service) runPatch(ctx context.Context, st *Step, objects map[string]str
 func (s *service) runWait(ctx context.Context, st *Step, objects map[string]string) (*action.Report, error) {
 	s.logger.Info("run action", "action", "wait")
 
-	name := st.Wait.Target.Object
-
-	obj, err := s.render(objects, name, nil)
+	conf, err := s.targetConf(st.Wait.Target, objects)
 	if err != nil {
-		return failedActionReport(action.NameWait, st.Wait.Target, fmt.Errorf("render object %q for wait: %w", name, err))
+		return failedActionReport(action.NameWait, st.Wait.Target, err)
 	}
 
-	return action.RunWait(ctx, s.actionConf(obj), st.Wait)
+	return action.RunWait(ctx, conf, st.Wait)
 }
 
 // runAssert renders the assert object and executes the assert action.
 func (s *service) runAssert(ctx context.Context, st *Step, objects map[string]string) (*action.Report, error) {
 	s.logger.Info("run action", "action", "assert")
 
-	name := st.Assert.Target.Object
-
-	obj, err := s.render(objects, name, nil)
+	conf, err := s.targetConf(st.Assert.Target, objects)
 	if err != nil {
-		return failedActionReport(action.NameAssert, st.Assert.Target, fmt.Errorf("render object %q for assert: %w", name, err))
+		return failedActionReport(action.NameAssert, st.Assert.Target, err)
 	}
 
-	return action.RunAssert(ctx, s.actionConf(obj), st.Assert)
+	return action.RunAssert(ctx, conf, st.Assert)
 }
 
 // runLogs renders the logs object (when the target names one) and executes the
@@ -250,8 +246,8 @@ func (s *service) runExec(ctx context.Context, st *Step, objects map[string]stri
 	return action.RunExec(ctx, conf, st.Exec)
 }
 
-// targetConf builds an action config for an Exec/Logs target: it renders the
-// named object, or returns a config with no object for a kind + selector target.
+// targetConf builds an action config for a read or pod target: it renders the
+// named object, or returns a config with no object for a list or selector target.
 func (s *service) targetConf(t action.Target, objects map[string]string) (*action.Config, error) {
 	if t.Object == "" {
 		return s.actionConf(nil), nil

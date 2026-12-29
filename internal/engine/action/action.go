@@ -8,18 +8,13 @@ import (
 	"github.com/ipaqsa/kube2e/internal/tools/patch"
 )
 
-// Target identifies the Kubernetes resource an action operates on. Most actions
-// reference a templated object by name. Exec and Logs additionally accept a kind
-// plus label selector to target existing pods that were not created from a
-// template. Object and Kind/LabelSelector are mutually exclusive.
+// Target identifies a template, a resource list, or a workload selected by labels.
 type Target struct {
-	// Object is the resource name — a key in the case-level Objects map.
-	Object string `yaml:"object" json:"object" validate:"required_without=Kind,excluded_with=Kind"`
-	// Kind selects existing objects by label instead of a templated object.
-	// Only Exec and Logs honor it: Pod, Deployment, ReplicaSet, or StatefulSet.
-	Kind string `yaml:"kind" json:"kind" validate:"required_with=LabelSelector"`
-	// LabelSelector filters objects of Kind, e.g. "app=nginx".
-	LabelSelector string `yaml:"labelSelector" json:"labelSelector" validate:"required_with=Kind"`
+	Object        string  `yaml:"object" json:"object" validate:"required_without=Kind,excluded_with=Kind APIVersion Namespace LabelSelector"`
+	APIVersion    string  `yaml:"apiVersion" json:"apiVersion,omitempty" validate:"required_with=Namespace"`
+	Kind          string  `yaml:"kind" json:"kind" validate:"required_with=APIVersion LabelSelector"`
+	Namespace     *string `yaml:"namespace" json:"namespace,omitempty" validate:"omitempty,min=1"`
+	LabelSelector string  `yaml:"labelSelector" json:"labelSelector" validate:"required_without_all=Object APIVersion"`
 }
 
 // Retry configures retry behavior for an action.
@@ -55,14 +50,14 @@ type Patch struct {
 	Patches patch.Patches `yaml:"patches" json:"patches"`
 }
 
-// Wait polls the object until all JQ conditions pass or the timeout expires.
+// Wait polls an object or list until all JQ conditions pass or the timeout expires.
 type Wait struct {
 	actionOptions
 	Interval   *metav1.Duration `yaml:"interval"    json:"interval"`
 	Conditions []string         `yaml:"conditions"  json:"conditions"`
 }
 
-// Assert fetches the object once and checks that all JQ conditions evaluate to
+// Assert fetches an object or list once and checks that all JQ conditions evaluate to
 // true. When Retry is set the check is repeated up to Retry.Attempts times with
 // Retry.Backoff between each attempt.
 type Assert struct {
