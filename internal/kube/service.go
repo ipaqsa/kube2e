@@ -619,33 +619,31 @@ func WithOnDeletion(onDeletion bool) WaitOptionFunc {
 	}
 }
 
-// Wait polls obj with a direct GET on every interval until all JQ conditions
-// pass, the object is deleted (when WithOnDeletion is set), or the
-// context/timeout expires. Each tick reads the live object, so any field change
-// is seen, including status-only updates that leave metadata.generation as is.
+// Wait polls one named object, including during delete cleanup.
 func (s *Service) Wait(ctx context.Context, obj client.Object, opts ...WaitOptionFunc) error {
 	if obj == nil {
 		return interrors.ErrNilObject
 	}
 
+	return s.WaitTarget(ctx, ReadTarget{Object: obj}, opts...)
+}
+
+// WaitTarget polls the target until all conditions pass, deletion completes, or time runs out.
+func (s *Service) WaitTarget(ctx context.Context, target ReadTarget, opts ...WaitOptionFunc) error {
 	if s.dryRun {
 		s.logger.Debug("dry run enabled, skipping wait")
 		return nil
 	}
 
-	if err := s.setNamespace(obj); err != nil {
-		return fmt.Errorf("set namespace for the object '%s': %w", obj.GetName(), err)
-	}
-
-	gvk := obj.GetObjectKind().GroupVersionKind()
-	key := client.ObjectKeyFromObject(obj)
-	desc := fmt.Sprintf("%s %q", gvk.Kind, obj.GetName())
-
-	s.logger.Debug("wait for conditions", "name", obj.GetName(), "gvk", gvk.String(), "namespace", obj.GetNamespace())
+	desc := target.String()
 
 	waitOpts := &WaitOptions{interval: waitInterval}
 	for _, opt := range opts {
 		opt(waitOpts)
+	}
+
+	if target.Object == nil && len(waitOpts.conditions) == 0 {
+		waitOpts.conditions = []string{".items | length > 0"}
 	}
 
 	if waitOpts.timeout > 0 {
@@ -658,8 +656,7 @@ func (s *Service) Wait(ctx context.Context, obj client.Object, opts ...WaitOptio
 
 	probe := &waitProbe{
 		svc:       s,
-		gvk:       gvk,
-		key:       key,
+		target:    target,
 		desc:      desc,
 		opts:      waitOpts,
 		lastState: "not observed yet",
@@ -681,8 +678,7 @@ func (s *Service) Wait(ctx context.Context, obj client.Object, opts ...WaitOptio
 // the last tick did not pass, so a timeout error can say what was missing.
 type waitProbe struct {
 	svc       *Service
-	gvk       schema.GroupVersionKind
-	key       client.ObjectKey
+	target    ReadTarget
 	desc      string
 	opts      *WaitOptions
 	lastState string
@@ -691,14 +687,11 @@ type waitProbe struct {
 // tick reads the live object and reports whether the wait is satisfied. NotFound
 // and transient API errors keep polling; any other error ends the wait.
 func (p *waitProbe) tick(ctx context.Context) (bool, error) {
-	live := &unstructured.Unstructured{}
-	live.SetGroupVersionKind(p.gvk)
-
-	err := p.svc.cli.Get(ctx, p.key, live)
+	live, err := p.svc.read(ctx, p.target)
 
 	switch {
 	case err == nil:
-	case apierrors.IsNotFound(err):
+	case p.target.Object != nil && apierrors.IsNotFound(err):
 		if p.opts.onDeletion {
 			return true, nil
 		}
@@ -712,12 +705,12 @@ func (p *waitProbe) tick(ctx context.Context) (bool, error) {
 		// reports the context error itself.
 		return false, nil
 	case isTransientAPIError(err):
-		p.svc.logger.Debug("wait: transient get error, retrying", "target", p.desc, "error", err)
+		p.svc.logger.Debug("wait: transient read error, retrying", "target", p.desc, "error", err)
 		p.lastState = err.Error()
 
 		return false, nil
 	default:
-		return false, fmt.Errorf("get object: %w", err)
+		return false, err
 	}
 
 	if p.opts.onDeletion {
@@ -729,26 +722,33 @@ func (p *waitProbe) tick(ctx context.Context) (bool, error) {
 		return false, nil
 	}
 
-	return p.conditionsPass(ctx, live)
-}
+	missing, err := unmetCondition(ctx, live, p.opts.conditions)
+	if err != nil {
+		return false, err
+	}
 
-// conditionsPass evaluates every JQ condition against live, stopping at the
-// first one that does not hold.
-func (p *waitProbe) conditionsPass(ctx context.Context, live *unstructured.Unstructured) (bool, error) {
-	for _, cond := range p.opts.conditions {
-		pass, err := filter.Pass(ctx, live, cond)
-		if err != nil {
-			return false, fmt.Errorf("evaluate condition '%s': %w", cond, err)
-		}
-
-		if !pass {
-			p.lastState = "condition not satisfied: " + cond
-
-			return false, nil
-		}
+	if missing != "" {
+		p.lastState = missing
+		return false, nil
 	}
 
 	return true, nil
+}
+
+// unmetCondition returns the first failed condition as a diagnostic, or an error for invalid JQ.
+func unmetCondition(ctx context.Context, live *unstructured.Unstructured, conditions []string) (string, error) {
+	for _, cond := range conditions {
+		pass, err := filter.Pass(ctx, live, cond)
+		if err != nil {
+			return "", fmt.Errorf("evaluate condition '%s': %w", cond, err)
+		}
+
+		if !pass {
+			return "condition not satisfied: " + cond, nil
+		}
+	}
+
+	return "", nil
 }
 
 // isTransientAPIError reports whether err is a server-side condition worth
@@ -776,14 +776,17 @@ func WithCheckRetry(attempts int, backoff time.Duration) CheckOptionFunc {
 	}
 }
 
-// Check fetches the current state of obj and evaluates all JQ conditions against
-// it. Returns nil when all conditions pass. An empty conditions slice succeeds as
-// long as the object exists.
+// Check evaluates conditions on a named object.
 func (s *Service) Check(ctx context.Context, obj client.Object, conditions []string, opts ...CheckOptionFunc) error {
 	if obj == nil {
 		return interrors.ErrNilObject
 	}
 
+	return s.CheckTarget(ctx, ReadTarget{Object: obj}, conditions, opts...)
+}
+
+// CheckTarget reads the target on each attempt and evaluates all conditions against that snapshot.
+func (s *Service) CheckTarget(ctx context.Context, target ReadTarget, conditions []string, opts ...CheckOptionFunc) error {
 	if s.dryRun {
 		s.logger.Debug("dry run enabled, skipping check")
 		return nil
@@ -795,33 +798,18 @@ func (s *Service) Check(ctx context.Context, obj client.Object, conditions []str
 	}
 
 	return retryOnError(ctx, checkOpts.Retry, retryAlways, func() error {
-		if err := s.setNamespace(obj); err != nil {
-			return fmt.Errorf("set namespace for object '%s': %w", obj.GetName(), err)
-		}
-
-		s.logger.Debug("check conditions",
-			"name", obj.GetName(),
-			"gvk", obj.GetObjectKind().GroupVersionKind().String(),
-			"namespace", obj.GetNamespace())
-
-		if err := s.cli.Get(ctx, client.ObjectKeyFromObject(obj), obj); err != nil {
-			return fmt.Errorf("get object '%s': %w", obj.GetName(), err)
-		}
-
-		parsed, err := toUnstructured(obj)
+		parsed, err := s.read(ctx, target)
 		if err != nil {
-			return fmt.Errorf("convert object '%s' to unstructured: %w", obj.GetName(), err)
+			return fmt.Errorf("read %s: %w", target, err)
 		}
 
-		for _, cond := range conditions {
-			pass, err := filter.Pass(ctx, parsed, cond)
-			if err != nil {
-				return fmt.Errorf("evaluate condition '%s': %w", cond, err)
-			}
+		missing, err := unmetCondition(ctx, parsed, conditions)
+		if err != nil {
+			return err
+		}
 
-			if !pass {
-				return fmt.Errorf("condition not satisfied: %s", cond)
-			}
+		if missing != "" {
+			return errors.New(missing)
 		}
 
 		return nil
@@ -1059,16 +1047,11 @@ func matchLabelsSelector(obj *unstructured.Unstructured) (string, error) {
 // workloadPodSelector lists workloads of kind matching labelSelector in ns and
 // returns the pod selector of the first match.
 func (s *Service) workloadPodSelector(ctx context.Context, kind, labelSelector, ns string) (string, error) {
-	sel, err := labels.Parse(labelSelector)
+	gvk := schema.GroupVersionKind{Group: "apps", Version: "v1", Kind: kind}
+
+	list, err := s.list(ctx, gvk, ns, labelSelector)
 	if err != nil {
-		return "", fmt.Errorf("parse label selector '%s': %w", labelSelector, err)
-	}
-
-	list := &unstructured.UnstructuredList{}
-	list.SetGroupVersionKind(schema.GroupVersionKind{Group: "apps", Version: "v1", Kind: kind + "List"})
-
-	if err = s.cli.List(ctx, list, client.InNamespace(ns), client.MatchingLabelsSelector{Selector: sel}); err != nil {
-		return "", fmt.Errorf("list %s by '%s': %w", kind, labelSelector, err)
+		return "", err
 	}
 
 	if len(list.Items) == 0 {

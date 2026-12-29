@@ -1,0 +1,9 @@
+version: v1
+name: mixed-target
+steps:
+  - name: mixed
+    wait:
+      target:
+        object: nginx
+        apiVersion: v1
+        kind: Pod

@@ -226,6 +226,23 @@
         }
       }
     },
+    "readTarget": {
+      "description": "A named template or a list of live Kubernetes resources.",
+      "oneOf": [
+        { "$ref": "#/$defs/objectTarget" },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["apiVersion", "kind"],
+          "properties": {
+            "apiVersion": { "type": "string", "minLength": 1 },
+            "kind": { "type": "string", "minLength": 1 },
+            "namespace": { "$ref": "#/$defs/kubernetesNamespace" },
+            "labelSelector": { "type": "string", "minLength": 1 }
+          }
+        }
+      ]
+    },
     "podTarget": {
       "description": "A templated workload or existing pods selected by kind and labels.",
       "oneOf": [
@@ -405,7 +422,7 @@
       ]
     },
     "wait": {
-      "description": "Poll an object until all conditions pass or the timeout expires.",
+      "description": "Poll an object or list until all conditions pass or the timeout expires.",
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -413,7 +430,7 @@
       ],
       "properties": {
         "target": {
-          "$ref": "#/$defs/objectTarget"
+          "$ref": "#/$defs/readTarget"
         },
         "interval": {
           "description": "Polling interval.",
@@ -442,7 +459,7 @@
       }
     },
     "assert": {
-      "description": "Fetch an object and check one or more conditions.",
+      "description": "Fetch an object or list and check one or more conditions.",
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -451,7 +468,7 @@
       ],
       "properties": {
         "target": {
-          "$ref": "#/$defs/objectTarget"
+          "$ref": "#/$defs/readTarget"
         },
         "retry": {
           "$ref": "#/$defs/retry"

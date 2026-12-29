@@ -149,10 +149,15 @@ steps:
     # timeout expires.
     wait:
       target:
-        # Required. Key from the case-level objects map.
+        # Use a template key or replace object with a list target:
+        # apiVersion: v1
+        # kind: Pod
+        # namespace: default  # omit for all namespaces
+        # labelSelector: app=nginx
         object: my-resource
 
-      # Optional. JQ expressions evaluated against the live object.
+      # Optional. For a list, use e.g. '.items | length >= 2'.
+      # Without conditions, wait for the object or a nonempty list.
       # Every expression must return a boolean. All must pass simultaneously.
       #
       # Common patterns:
@@ -176,10 +181,14 @@ steps:
     # Unlike Wait, Assert does not poll — it checks once (or with retry).
     assert:
       target:
-        # Required. Key from the case-level objects map.
+        # Use a template key or replace object with a list target:
+        # apiVersion: v1
+        # kind: Pod
+        # namespace: default  # omit for all namespaces
+        # labelSelector: app=nginx
         object: my-resource
 
-      # Optional. JQ expressions that must all return true.
+      # Required. For a list, check .items, e.g. '.items | length == 3'.
       conditions:
         - .status.phase == "Running"
 

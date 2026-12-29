@@ -26,11 +26,11 @@ patch:                   # optional — apply JSON patches to the live object
   ...
 wait:                    # optional — poll until conditions pass
   target:
-    object: <string>     # required
+    object: <string>     # or apiVersion + kind
   ...
 assert:                  # optional — one-shot condition check
   target:
-    object: <string>     # required
+    object: <string>     # or apiVersion + kind
   ...
 logs:                    # optional — poll logs until output contains a string
   target:
@@ -49,9 +49,10 @@ delete:                  # optional — remove the object
   ...
 ```
 
-> **Note:** `ensure` takes `object` directly (flat). Every other action nests it
-> under `target`. Only `logs` and `exec` accept `kind` + `labelSelector` as an
-> alternative to a templated `object`; the two forms are mutually exclusive.
+`ensure` takes `object` directly. Other actions use `target.object`.
+For `wait` and `assert`, you can instead use a
+[list target](actions.md#list-targets-for-wait-and-assert) with `apiVersion` and `kind`.
+For `logs` and `exec`, you can select workloads by `kind` and `labelSelector`.
 
 ## `delay`
 

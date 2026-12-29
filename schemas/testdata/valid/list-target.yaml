@@ -1,0 +1,21 @@
+version: v1
+name: list-target
+steps:
+  - name: wait-for-alert
+    wait:
+      target:
+        apiVersion: deckhouse.io/v1alpha1
+        kind: Alert
+        namespace: d8-monitoring
+      conditions:
+        - any(.items[]; .spec.name == "D8NodeNotReady")
+      interval: 5s
+      timeout: 5m
+  - name: check-pods
+    assert:
+      target:
+        apiVersion: v1
+        kind: Pod
+        labelSelector: app=nginx
+      conditions:
+        - .items | length == 3
